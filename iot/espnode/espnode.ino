@@ -16,7 +16,8 @@
 #include "LiveAckCache.h"
 #include "TelemetryBatch.h"
 
-const char* DEVICE_ID = "LUXMAP-P001";
+constexpr char DEVICE_ID[] = "NODE-001";
+constexpr char CONTROL_NAMESPACE[] = "ctrl-NODE-001";
 const int RELAY_PIN = 27;
 const int RELAY_ON_LEVEL = HIGH, RELAY_OFF_LEVEL = LOW;
 const unsigned long SENSOR_INTERVAL = 1000, SAMPLE_INTERVAL = 1000, RETRY_INTERVAL = 3000;
@@ -33,7 +34,8 @@ Ina226Meter ina226(INA226_ADDRESS, INA226_SHUNT_OHMS);
 RTC_DS3231 rtc;
 BH1750 lightSensor;
 RadioLink radio;
-SdOutbox outbox;
+// Keep any unsent LUXMAP-P001 samples and their SD cursor under the original paths.
+SdOutbox outbox{DEVICE_ID, "outbox-NODE-001"};
 Preferences controls;
 bool inaReady = false, rtcReady = false, rtcTimeValid = false, luxReady = false, controlsReady = false;
 bool luxSampleValid = false;
@@ -527,7 +529,7 @@ void setup() {
   pinMode(RELAY_PIN, OUTPUT);
   char id[24]; snprintf(id, sizeof(id), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
   sessionId = id;
-  controlsReady = controls.begin("luxmap-control", false);
+  controlsReady = controls.begin(CONTROL_NAMESPACE, false);
   if (controlsReady) {
     JsonDocument saved;
     if (!deserializeJson(saved, controls.getString("command", ""))) {
