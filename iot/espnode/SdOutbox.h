@@ -10,6 +10,10 @@
 // Keep the same SD card for pending data; reformatting/removing it loses that data.
 class SdOutbox {
  public:
+  SdOutbox(const char* deviceId, const char* prefsNamespace)
+    : metadataPath(String("/") + deviceId + ".id"), logPath(String("/") + deviceId + ".log"),
+      prefsNamespace(prefsNamespace) {}
+
   bool ready = false;
   bool begin(const String& bootId) {
     prefs.end();
@@ -30,31 +34,31 @@ class SdOutbox {
     }
     NodeLog::debugf("MicroSD mounted: type=%u, size=%llu MiB\n",
       static_cast<unsigned>(cardType), static_cast<unsigned long long>(SD.cardSize() / (1024 * 1024)));
-    if (!prefs.begin("luxmap-outbox", false)) {
+    if (!prefs.begin(prefsNamespace, false)) {
       NodeLog::debugln("MicroSD outbox init failed: cannot open ESP32 NVS cursor");
       return false;
     }
-    if (!SD.exists("/queue.id")) {
-      File meta = SD.open("/queue.id", FILE_WRITE);
+    if (!SD.exists(metadataPath)) {
+      File meta = SD.open(metadataPath, FILE_WRITE);
       if (!meta) {
-        NodeLog::debugln("MicroSD open failed: /queue.id for write");
+        NodeLog::debugln("MicroSD open failed: queue metadata for write");
         return false;
       }
       if (meta.print(bootId) != bootId.length()) {
-        NodeLog::debugln("MicroSD write failed: /queue.id");
+        NodeLog::debugln("MicroSD write failed: queue metadata");
         return false;
       }
       meta.flush(); meta.close();
     }
-    File meta = SD.open("/queue.id");
+    File meta = SD.open(metadataPath);
     if (!meta) {
-      NodeLog::debugln("MicroSD open failed: /queue.id for read");
+      NodeLog::debugln("MicroSD open failed: queue metadata for read");
       return false;
     }
     String queueId = meta.readString(); meta.close();
     queueId.trim();
     if (queueId.isEmpty()) {
-      NodeLog::debugln("MicroSD read failed: /queue.id is empty");
+      NodeLog::debugln("MicroSD read failed: queue metadata is empty");
       return false;
     }
     if (prefs.getString("queueId", "") != queueId) {
@@ -66,9 +70,9 @@ class SdOutbox {
       }
     }
     cursor = prefs.getULong64("cursor", 0);
-    File log = SD.open("/telemetry.log", FILE_APPEND);
+    File log = SD.open(logPath, FILE_APPEND);
     if (!log) {
-      NodeLog::debugln("MicroSD open failed: /telemetry.log for append during init");
+      NodeLog::debugln("MicroSD open failed: telemetry log for append during init");
       return false;
     }
     if (cursor > log.size()) {
@@ -86,13 +90,13 @@ class SdOutbox {
     if (!ready) return false;
     writeFailed = true;
     String line = String("\n") + RadioLink::frame(payload);
-    File file = SD.open("/telemetry.log", FILE_APPEND);
+    File file = SD.open(logPath, FILE_APPEND);
     if (!file) {
-      NodeLog::debugln("MicroSD open failed: /telemetry.log for append");
+      NodeLog::debugln("MicroSD open failed: telemetry log for append");
       return false;
     }
     if (uint64_t(file.size()) + line.length() > 64ULL * 1024 * 1024) {
-      NodeLog::debugln("MicroSD append stopped: /telemetry.log reached 64 MiB limit");
+      NodeLog::debugln("MicroSD append stopped: telemetry log reached 64 MiB limit");
       return false;
     }
     const size_t written = file.print(line);
@@ -105,7 +109,7 @@ class SdOutbox {
   bool peek(String& payload) {
     if (!cached.isEmpty()) { payload = cached; return true; }
     if (!ready) return false;
-    File file = SD.open("/telemetry.log", FILE_READ);
+    File file = SD.open(logPath, FILE_READ);
     readFailed = !file || !file.seek(cursor);
     if (readFailed) return false;
     while (file.available()) {
@@ -136,7 +140,7 @@ class SdOutbox {
   // Read ahead without moving the durable cursor. Individual ACKs reclaim FIFO heads.
   size_t readBatch(String* payloads, size_t capacity) {
     if (!ready || !capacity) return 0;
-    File file = SD.open("/telemetry.log", FILE_READ);
+    File file = SD.open(logPath, FILE_READ);
     if (!file || !file.seek(cursor)) { readFailed = true; return 0; }
     size_t count = 0, scanned = 0;
     String line, firstSession;
@@ -172,7 +176,7 @@ class SdOutbox {
   } inspection;
   bool startInspection() {
     if (!ready || inspection.active) return false;
-    inspectionFile = SD.open("/telemetry.log", FILE_READ);
+    inspectionFile = SD.open(logPath, FILE_READ);
     if (!inspectionFile) return false;
     inspection = QueueInspection{};
     inspection.cursor = cursor;
@@ -231,7 +235,7 @@ class SdOutbox {
  private:
   void reclaimAcknowledgedLog() {
     if (cursor == 0) return;
-    File log = SD.open("/telemetry.log", FILE_READ);
+    File log = SD.open(logPath, FILE_READ);
     if (!log) return;
     const bool fullyAcknowledged = cursor == log.size();
     log.close();
@@ -244,18 +248,20 @@ class SdOutbox {
       return;
     }
     cursor = 0;
-    log = SD.open("/telemetry.log", FILE_WRITE);
+    log = SD.open(logPath, FILE_WRITE);
     if (!log) {
-      NodeLog::debugln("MicroSD cleanup failed: cannot truncate /telemetry.log; acknowledged samples may replay");
+      NodeLog::debugln("MicroSD cleanup failed: cannot truncate telemetry log; acknowledged samples may replay");
       return;
     }
     log.flush();
     log.close();
-    log = SD.open("/telemetry.log", FILE_READ);
+    log = SD.open(logPath, FILE_READ);
     if (log && log.size() == 0) NodeLog::debugln("MicroSD cleared: all queued samples acknowledged");
-    else NodeLog::debugln("MicroSD cleanup unverified: /telemetry.log is not empty or cannot be read");
+    else NodeLog::debugln("MicroSD cleanup unverified: telemetry log is not empty or cannot be read");
   }
 
+  const String metadataPath, logPath;
+  const char* const prefsNamespace;
   File inspectionFile;
   String inspectionLine;
   bool inspectionOverflow = false;
